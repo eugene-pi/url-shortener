@@ -12,7 +12,7 @@ import (
 )	
 
 type URLRemover interface {
-	RemoveURL(ctx context.Context, alias string) error
+	DeleteURL(ctx context.Context, alias string) error
 }
 
 func NewRemoveHandler(log *slog.Logger, remover URLRemover) http.HandlerFunc {
@@ -22,7 +22,7 @@ func NewRemoveHandler(log *slog.Logger, remover URLRemover) http.HandlerFunc {
 			slog.String("handler", fname), 
 			slog.String("id", middleware.GetReqID(r.Context())))
 		alias := chi.URLParam(r, "alias")
-		err := remover.RemoveURL(r.Context(), alias)
+		err := remover.DeleteURL(r.Context(), alias)
 		if errors.Is(err, storage.ErrNotFound) {
 			log.Error("URL not found", slog.String("error", err.Error()))
 			render.JSON(w, r, Error("URL not found"))

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"os"
@@ -40,7 +41,7 @@ func main() {
 	go run(&chExit, &wg, isDebug)
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	
+
 	<-sigChan
 	slog.Debug("Service shutdown signal received")
 	close(chExit)
@@ -51,17 +52,17 @@ func main() {
 func initLogger(env string) {
 	switch env {
 	case "local", "dev":
-		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{ Level: slog.LevelDebug})))
+		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	case "prod":
-		slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{ Level: slog.LevelInfo})))
+		slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	default:
-		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{ Level: slog.LevelDebug})))
+		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	}
 }
 
 func run(chExit *chan struct{}, wg *sync.WaitGroup, isDebug bool) {
 	defer (*wg).Done()
-	s, err:= sqlite.NewStorage(k.String("storage_path"))
+	s, err := sqlite.NewStorage(k.String("storage_path"))
 	if err != nil {
 		slog.Error("failed to initialize storage: " + err.Error())
 		return
@@ -79,22 +80,33 @@ func run(chExit *chan struct{}, wg *sync.WaitGroup, isDebug bool) {
 		lvl = slog.LevelDebug
 	}
 	router.Use(httplog.RequestLogger(slog.Default(), &httplog.Options{
-		Level: lvl,
-		Schema: httplog.SchemaECS,
+		Level:         lvl,
+		Schema:        httplog.SchemaECS,
 		RecoverPanics: true,
 	}))
 	router.Post("/save", handlers.NewSaveHandler(slog.Default(), s))
 	router.Get("/{alias}", handlers.NewRedirectHandler(slog.Default(), s))
 	router.Delete("/{alias}", handlers.NewRemoveHandler(slog.Default(), s))
 
-	http.ListenAndServe(k.String("http_server.address"), router)
-	for {
-		select {
-		case <-*chExit:
-			slog.Info("Shutting down URL Shortener Service")
-			return
-		default:
-			time.Sleep(20 * time.Millisecond)
+	srv := &http.Server{
+		Addr:        k.String("http_server.address"),
+		Handler:     router,
+		ReadTimeout: k.Duration("http_server.timeout"),
+		IdleTimeout: k.Duration("http_server.idle_timeout"),
+	}
+
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			slog.Error("server error", "error", err)
+			panic(err)
 		}
+	}()
+
+	<-*chExit
+	slog.Info("Shutting down URL Shortener Service")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		slog.Error("graceful shutdown failed", "error", err)
 	}
 }

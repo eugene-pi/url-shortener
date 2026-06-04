@@ -7,10 +7,13 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/eugene-pi/url-shortener/internal/alias"
 	"github.com/eugene-pi/url-shortener/internal/storage"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/render"
 )
+
+const maxAliasRetries = 5
 
 type URLSaver interface {
     SaveURL(ctx context.Context, url, alias string) error
@@ -48,25 +51,45 @@ func NewSaveHandler(log *slog.Logger, saver URLSaver) http.HandlerFunc {
 		}
 		log.Info("received request ", slog.Any("req", req))
 		
-		alias := req.Alias
-        if alias == "" {
-            alias = "1A2S3d4f"//random.NewRandomString(aliasLength)
-        }
-		err = saver.SaveURL(r.Context(), req.URL, alias)
-		if errors.Is(err, storage.ErrAlreadyExists) {
-			log.Error("URL already exists", slog.String("error", err.Error()))
-			render.JSON(w, r, Error("URL already exists"))
-			return
+		a := req.Alias
+		if a != "" {
+			err = saver.SaveURL(r.Context(), req.URL, a)
+			if errors.Is(err, storage.ErrAlreadyExists) {
+				log.Error("alias already taken", slog.String("alias", a))
+				render.JSON(w, r, Error("alias already exists"))
+				return
+			}
+			if err != nil {
+				log.Error("failed to save URL", slog.String("error", err.Error()))
+				render.JSON(w, r, Error("failed to save URL"))
+				return
+			}
+		} else {
+			var saved bool
+			for range maxAliasRetries {
+				a = alias.New()
+				err = saver.SaveURL(r.Context(), req.URL, a)
+				if err == nil {
+					saved = true
+					break
+				}
+				if !errors.Is(err, storage.ErrAlreadyExists) {
+					log.Error("failed to save URL", slog.String("error", err.Error()))
+					render.JSON(w, r, Error("failed to save URL"))
+					return
+				}
+				log.Warn("alias collision, retrying", slog.String("alias", a))
+			}
+			if !saved {
+				log.Error("failed to generate unique alias after retries")
+				render.JSON(w, r, Error("failed to generate alias, please try again"))
+				return
+			}
 		}
-		if err != nil {
-			log.Error("Failed to save URL", slog.String("error", err.Error()))
-			render.JSON(w, r, Error("Failed to save URL"))
-			return
-		}
-		log.Info("URL saved successfully", slog.String("alias", alias))
+		log.Info("URL saved successfully", slog.String("alias", a))
 		render.JSON(w, r, SaveResponse{
 			Response: OK(),
-			Alias:    alias,
+			Alias:    a,
 		})
 	}
 }
